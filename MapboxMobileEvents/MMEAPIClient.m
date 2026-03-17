@@ -71,7 +71,7 @@ int const kMMEMaxRequestCount = 1000;
 
     return eventBatches;
 }
-
+/*
 - (void)postEvents:(NSArray *)events completionHandler:(nullable void (^)(NSError * _Nullable error))completionHandler {
     NSLog(@"---------- POST EVENTS ------------");
     NSLog(@"%@", events);
@@ -104,6 +104,112 @@ int const kMMEMaxRequestCount = 1000;
             }];
         }
         [MMEMetricsManager.sharedManager updateMetricsFromEventCount:events.count request:nil error:nil];
+    }
+
+    [MMEMetricsManager.sharedManager generateTelemetryMetricsEvent];
+}
+*/
+- (void)postEvents:(NSArray *)events completionHandler:(nullable void (^)(NSError * _Nullable error))completionHandler {
+
+    NSLog(@"---------- POST EVENTS ------------");
+
+    // Safety check for events
+    if (!events || events.count == 0) {
+        NSLog(@"Events array is nil or empty");
+        if (completionHandler) {
+            completionHandler(nil);
+        }
+        return;
+    }
+
+    NSLog(@"%@", events);
+
+    [MMEMetricsManager.sharedManager updateMetricsFromEventQueue:events];
+
+    NSArray *eventBatches = [self batchFromEvents:events];
+
+    // Safety check for batches
+    if (!eventBatches || eventBatches.count == 0) {
+        NSLog(@"No event batches created");
+        if (completionHandler) {
+            completionHandler(nil);
+        }
+        return;
+    }
+
+    for (NSArray *batch in eventBatches) {
+
+        if (!batch || batch.count == 0) {
+            NSLog(@"Batch is empty");
+            continue;
+        }
+
+        NSURLRequest *request = [self requestForEvents:batch];
+
+        // Safety check for request
+        if (!request) {
+            NSLog(@"Request creation failed");
+            continue;
+        }
+
+        NSLog(@"-------- REQUEST VALID ---------");
+        NSLog(@"Request URL: %@", request.URL);
+
+        [self.sessionWrapper processRequest:request completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
+
+            // Safe data length check
+            NSUInteger dataLength = data ? data.length : 0;
+            [MMEMetricsManager.sharedManager updateReceivedBytes:dataLength];
+
+            if (data && data.length > 0) {
+                NSError *jsonError = nil;
+                id json = [NSJSONSerialization JSONObjectWithData:data
+                                                          options:NSJSONReadingMutableContainers
+                                                            error:&jsonError];
+
+                if (jsonError) {
+                    NSLog(@"JSON Parsing Error: %@", jsonError);
+                } else {
+                    NSLog(@"Response JSON: %@", json);
+                }
+            } else {
+                NSLog(@"Response data is nil or empty");
+            }
+
+            NSError *statusError = nil;
+
+            if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+
+                NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+                NSLog(@"Status Code: %ld", (long)httpResponse.statusCode);
+
+                statusError = [self statusErrorFromRequest:request
+                                          andHTTPResponse:httpResponse];
+
+            } else if (response != nil) {
+
+                statusError = [self unexpectedResponseErrorFromRequest:request
+                                                           andResponse:response];
+
+            } else {
+
+                NSLog(@"Response object is nil");
+            }
+
+            error = error ?: statusError;
+
+            [MMEMetricsManager.sharedManager updateMetricsFromEventCount:batch.count
+                                                                 request:request
+                                                                   error:error];
+
+            if (completionHandler) {
+                completionHandler(error);
+            }
+        }];
+
+        [MMEMetricsManager.sharedManager updateMetricsFromEventCount:batch.count
+                                                             request:nil
+                                                               error:nil];
     }
 
     [MMEMetricsManager.sharedManager generateTelemetryMetricsEvent];
